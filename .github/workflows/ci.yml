@@ -1,0 +1,33 @@
+name: MSC Computer Store CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+      - name: Generate Prisma Client
+        run: npx prisma generate
+      - name: TypeScript Type Check
+        run: npm run typecheck
+      - name: ESLint
+        run: npm run lint
+      - name: Unit Tests (Vitest)
+        run: npm test
+      - name: Production Build
+        run: npm run build
+        env:
+          DATABASE_URL: postgresql://msc_user:msc_password@localhost:5432/msc_computer_store
+          AUTH_SECRET: ci-build-placeholder-secret-32-chars-minimum
+          SHOPEE_AFFILIATE_ENABLED: "false"

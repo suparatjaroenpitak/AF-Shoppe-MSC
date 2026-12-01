@@ -1,0 +1,657 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextSearchPostgres"]
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum RoleCode {
+  ADMIN
+  EDITOR
+  CUSTOMER
+}
+
+enum ProductAvailability {
+  IN_STOCK
+  OUT_OF_STOCK
+  DISCONTINUED
+  UNKNOWN
+}
+
+enum ProductDataSource {
+  SHOPEE_API
+  MANUAL_IMPORT
+  CSV_IMPORT
+  EXCEL_IMPORT
+}
+
+enum AffiliateLinkStatus {
+  ACTIVE
+  PENDING_VERIFICATION
+  INVALID
+  DISABLED
+}
+
+enum AffiliateLinkSource {
+  SHOPEE_API
+  SHOPEE_DASHBOARD
+  MANUAL
+}
+
+enum ConversionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  PAID
+}
+
+enum SyncJobType {
+  FEATURED_PRICE_SYNC
+  GENERAL_PRICE_SYNC
+  AVAILABILITY_SYNC
+  AFFILIATE_LINK_SYNC
+  COMMISSION_SYNC
+  CONVERSION_REPORT_SYNC
+  PRODUCT_DISCOVERY
+  PROMOTION_SYNC
+  PRICE_HISTORY_SNAPSHOT
+}
+
+enum SyncJobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  PAUSED
+  CANCELLED
+}
+
+enum PcPartSlot {
+  CPU
+  MOTHERBOARD
+  GPU
+  RAM
+  SSD
+  HDD
+  PSU
+  CASE
+  CPU_COOLER
+  MONITOR
+  KEYBOARD
+  MOUSE
+}
+
+enum ArticleStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+// ============================================================================
+// AUTHENTICATION & RBAC
+// ============================================================================
+
+model Role {
+  id          String   @id @default(cuid())
+  code        RoleCode @unique
+  name        String
+  description String?
+  permissions Json     @default("[]")
+  users       User[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model User {
+  id            String       @id @default(cuid())
+  name          String?
+  email         String       @unique
+  emailVerified DateTime?
+  image         String?
+  passwordHash  String?
+  roleCode      RoleCode     @default(CUSTOMER)
+  roleId        String?
+  role          Role?        @relation(fields: [roleId], references: [id], onDelete: SetNull)
+  isActive      Boolean      @default(true)
+  deletedAt     DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  accounts      Account[]
+  sessions      Session[]
+  wishlists     Wishlist[]
+  comparisons   Comparison[]
+  pcBuilds      PcBuild[]
+  articles      Article[]
+  auditLogs     AuditLog[]
+  syncJobs      ProductSyncJob[]
+
+  @@index([roleCode])
+  @@index([deletedAt])
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ============================================================================
+// CATALOG: CATEGORY, BRAND, SHOP, PRODUCT
+// ============================================================================
+
+model Category {
+  id           String     @id @default(cuid())
+  slug         String     @unique
+  nameTh       String
+  nameEn       String
+  description  String?    @db.Text
+  icon         String?
+  imageUrl     String?
+  parentId     String?
+  parent       Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children     Category[] @relation("CategoryHierarchy")
+  shopeeCatId  String?
+  sortOrder    Int        @default(0)
+  isActive     Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  products     Product[]
+
+  @@index([parentId])
+  @@index([isActive, sortOrder])
+}
+
+model Brand {
+  id          String    @id @default(cuid())
+  slug        String    @unique
+  name        String    @unique
+  logoUrl     String?
+  websiteUrl  String?
+  description String?   @db.Text
+  isFeatured  Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  products    Product[]
+
+  @@index([isFeatured])
+}
+
+model Shop {
+  id              String    @id @default(cuid())
+  externalShopId  String    @unique
+  name            String
+  slug            String    @unique
+  shopUrl         String?
+  imageUrl        String?
+  rating          Decimal?  @db.Decimal(3, 2)
+  shopType        String?
+  isOfficialMall  Boolean   @default(false)
+  isDemo          Boolean   @default(false)
+  lastSyncedAt    DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  products        Product[]
+
+  @@index([name])
+  @@index([isDemo])
+}
+
+model Product {
+  id                   String              @id @default(cuid())
+  slug                 String              @unique
+  externalProductId    String
+  externalShopId       String
+  name                 String
+  nameEn               String?
+  shortDescription     String?             @db.Text
+  description          String?             @db.Text
+  productUrl           String
+  primaryImageUrl      String?
+
+  // Pricing & Promotions (Nullable when API does not supply)
+  price                Decimal?            @db.Decimal(12, 2)
+  priceMin             Decimal?            @db.Decimal(12, 2)
+  priceMax             Decimal?            @db.Decimal(12, 2)
+  originalPrice        Decimal?            @db.Decimal(12, 2)
+  discountPercent      Decimal?            @db.Decimal(5, 2)
+  currency             String              @default("THB")
+  promotionLabel       String?
+  promotionStartAt     DateTime?
+  promotionEndAt       DateTime?
+
+  // Metrics from Shopee API (Nullable — never fabricated)
+  rating               Decimal?            @db.Decimal(3, 2)
+  reviewCount          Int?
+  salesCount           Int?
+  warrantyInfo         String?
+
+  // Commission metadata from Shopee API / Manual Import
+  commissionRate       Decimal?            @db.Decimal(6, 4)
+  estimatedCommission  Decimal?            @db.Decimal(12, 2)
+
+  // Classification & Status
+  availability         ProductAvailability @default(UNKNOWN)
+  dataSource           ProductDataSource   @default(MANUAL_IMPORT)
+  isFeatured           Boolean             @default(false)
+  isFlashSale          Boolean             @default(false)
+  isBestSeller         Boolean             @default(false)
+  isRecommended        Boolean             @default(false)
+  isActive             Boolean             @default(true)
+  isDemo               Boolean             @default(false)
+  pcPartSlot           PcPartSlot?
+
+  // Relations
+  categoryId           String
+  category             Category            @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  brandId              String?
+  brand                Brand?              @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  shopId               String
+  shop                 Shop                @relation(fields: [shopId], references: [id], onDelete: Restrict)
+
+  images               ProductImage[]
+  specifications       ProductSpecification[]
+  affiliateLinks       AffiliateLink[]
+  affiliateClicks      AffiliateClick[]
+  conversions          Conversion[]
+  priceHistories       PriceHistory[]
+  wishlists            Wishlist[]
+  pcBuildItems         PcBuildItem[]
+
+  lastSyncedAt         DateTime?
+  deletedAt            DateTime?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@unique([externalShopId, externalProductId])
+  @@index([categoryId, isActive, price])
+  @@index([brandId, isActive])
+  @@index([shopId])
+  @@index([pcPartSlot, isActive])
+  @@index([isFeatured, isActive])
+  @@index([isFlashSale, isActive])
+  @@index([isBestSeller, isActive])
+  @@index([price])
+  @@index([salesCount])
+  @@index([rating])
+  @@index([createdAt])
+  @@index([deletedAt])
+  @@index([isDemo])
+}
+
+model ProductImage {
+  id        String   @id @default(cuid())
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  url       String
+  alt       String?
+  sortOrder Int      @default(0)
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([productId, sortOrder])
+}
+
+model ProductSpecification {
+  id           String   @id @default(cuid())
+  productId    String
+  product      Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  specKey      String   // e.g. cpu, gpu, ram_gb, ram_type, storage, screen_size, refresh_rate, socket, chipset, vram_gb, psu_wattage, form_factor, gpu_length_mm, cooler_height_mm, tdp_watts
+  specLabel    String
+  specValue    String
+  numericValue Decimal? @db.Decimal(12, 2)
+  unit         String?
+  sourceNote   String?  // Source attribution for specs not from Shopee API
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([productId, specKey])
+  @@index([specKey, specValue])
+  @@index([specKey, numericValue])
+}
+
+model PriceHistory {
+  id          String   @id @default(cuid())
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  price       Decimal  @db.Decimal(12, 2)
+  priceMin    Decimal? @db.Decimal(12, 2)
+  priceMax    Decimal? @db.Decimal(12, 2)
+  recordedAt  DateTime @default(now())
+
+  @@index([productId, recordedAt])
+}
+
+// ============================================================================
+// AFFILIATE LINKS, CAMPAIGNS, CLICKS, CONVERSIONS & COMMISSIONS
+// ============================================================================
+
+model AffiliateCampaign {
+  id           String          @id @default(cuid())
+  code         String          @unique
+  name         String
+  description  String?         @db.Text
+  defaultSubId String?
+  startAt      DateTime?
+  endAt        DateTime?
+  isActive     Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  links        AffiliateLink[]
+  clicks       AffiliateClick[]
+  conversions  Conversion[]
+}
+
+model AffiliateLink {
+  id              String              @id @default(cuid())
+  productId       String?
+  product         Product?            @relation(fields: [productId], references: [id], onDelete: SetNull)
+  campaignId      String?
+  campaign        AffiliateCampaign?  @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  originUrl       String
+  affiliateUrl    String
+  shortUrl        String?
+  subIds          String[]            @default([])
+  status          AffiliateLinkStatus @default(PENDING_VERIFICATION)
+  source          AffiliateLinkSource @default(MANUAL)
+  isPrimary       Boolean             @default(true)
+  isVerified      Boolean             @default(false)
+  verifiedAt      DateTime?
+  lastCheckedAt   DateTime?
+  errorMessage    String?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  clicks          AffiliateClick[]
+
+  @@index([productId, isPrimary, status])
+  @@index([campaignId])
+  @@index([status])
+}
+
+model AffiliateClick {
+  id              String             @id @default(cuid())
+  productId       String
+  product         Product            @relation(fields: [productId], references: [id], onDelete: Cascade)
+  affiliateLinkId String?
+  affiliateLink   AffiliateLink?     @relation(fields: [affiliateLinkId], references: [id], onDelete: SetNull)
+  campaignId      String?
+  campaign        AffiliateCampaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  subId           String?
+  sourcePage      String?
+  referrer        String?
+  userAgentHash   String?
+  sessionHash     String?
+  clickedAt       DateTime           @default(now())
+
+  @@index([productId, clickedAt])
+  @@index([campaignId, clickedAt])
+  @@index([clickedAt])
+  @@index([subId])
+}
+
+model Conversion {
+  id                   String             @id @default(cuid())
+  externalConversionId String             @unique
+  externalOrderId      String
+  externalItemId       String?
+  productId            String?
+  product              Product?           @relation(fields: [productId], references: [id], onDelete: SetNull)
+  campaignId           String?
+  campaign             AffiliateCampaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  subIds               String[]           @default([])
+  orderAmount          Decimal            @db.Decimal(12, 2)
+  commissionRate       Decimal?           @db.Decimal(6, 4)
+  estimatedCommission  Decimal            @db.Decimal(12, 2)
+  status               ConversionStatus   @default(PENDING)
+  shopeeClickCount     Int?
+  purchasedAt          DateTime
+  syncedAt             DateTime           @default(now())
+  rawPayload           Json?
+  isDemo               Boolean            @default(false)
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  commission           Commission?
+
+  @@index([status, purchasedAt])
+  @@index([productId])
+  @@index([campaignId])
+  @@index([purchasedAt])
+  @@index([isDemo])
+}
+
+model Commission {
+  id             String           @id @default(cuid())
+  conversionId   String           @unique
+  conversion     Conversion       @relation(fields: [conversionId], references: [id], onDelete: Cascade)
+  amount         Decimal          @db.Decimal(12, 2)
+  currency       String           @default("THB")
+  status         ConversionStatus @default(PENDING)
+  approvedAt     DateTime?
+  rejectedAt     DateTime?
+  paidAt         DateTime?
+  rejectionNote  String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([status, createdAt])
+}
+
+// ============================================================================
+// BACKGROUND WORKERS, LOGGING & AUDIT
+// ============================================================================
+
+model ProductSyncJob {
+  id            String        @id @default(cuid())
+  bullJobId     String?       @unique
+  jobType       SyncJobType
+  status        SyncJobStatus @default(QUEUED)
+  progress      Int           @default(0)
+  totalItems    Int           @default(0)
+  processedItems Int          @default(0)
+  failedItems   Int           @default(0)
+  payload       Json?
+  resultSummary Json?
+  errorMessage  String?       @db.Text
+  triggeredById String?
+  triggeredBy   User?         @relation(fields: [triggeredById], references: [id], onDelete: SetNull)
+  startedAt     DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@index([jobType, status])
+  @@index([createdAt])
+}
+
+model ApiLog {
+  id           String   @id @default(cuid())
+  provider     String   @default("SHOPEE_AFFILIATE")
+  operation    String
+  endpoint     String
+  httpStatus   Int?
+  durationMs   Int
+  success      Boolean
+  errorCode    String?
+  errorMessage String?  @db.Text
+  requestMeta  Json?
+  responseMeta Json?
+  createdAt    DateTime @default(now())
+
+  @@index([provider, operation, createdAt])
+  @@index([success, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  ipHash     String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// CUSTOMER FEATURES: WISHLIST, COMPARISON, PC BUILDER
+// ============================================================================
+
+model Wishlist {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, productId])
+  @@index([userId])
+}
+
+model Comparison {
+  id         String   @id @default(cuid())
+  shareCode  String   @unique
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  productIds String[]
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model PcBuild {
+  id               String        @id @default(cuid())
+  shareCode        String        @unique
+  name             String
+  description      String?       @db.Text
+  budgetTarget     Decimal?      @db.Decimal(12, 2)
+  totalPrice       Decimal       @default(0) @db.Decimal(12, 2)
+  estimatedWattage Int           @default(0)
+  isPublic         Boolean       @default(true)
+  userId           String?
+  user             User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  items            PcBuildItem[]
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@index([userId])
+  @@index([isPublic, createdAt])
+}
+
+model PcBuildItem {
+  id        String     @id @default(cuid())
+  pcBuildId String
+  pcBuild   PcBuild    @relation(fields: [pcBuildId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+  slot      PcPartSlot
+  quantity  Int        @default(1)
+  createdAt DateTime   @default(now())
+
+  @@unique([pcBuildId, slot])
+  @@index([pcBuildId])
+}
+
+// ============================================================================
+// CMS: BANNERS, ARTICLES, SITE SETTINGS
+// ============================================================================
+
+model Banner {
+  id          String    @id @default(cuid())
+  title       String
+  subtitle    String?
+  imageUrl    String
+  linkUrl     String?
+  badgeText   String?
+  placement   String    @default("HERO") // HERO, PROMO, SIDEBAR
+  sortOrder   Int       @default(0)
+  isActive    Boolean   @default(true)
+  startsAt    DateTime?
+  endsAt      DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([placement, isActive, sortOrder])
+}
+
+model Article {
+  id              String        @id @default(cuid())
+  slug            String        @unique
+  title           String
+  excerpt         String?       @db.Text
+  content         String        @db.Text
+  coverImageUrl   String?
+  category        String        @default("IT_GUIDE")
+  tags            String[]      @default([])
+  metaTitle       String?
+  metaDescription String?
+  status          ArticleStatus @default(DRAFT)
+  publishedAt     DateTime?
+  authorId        String?
+  author          User?         @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([status, publishedAt])
+  @@index([category])
+}
+
+model SiteSetting {
+  key         String   @id
+  value       Json
+  description String?
+  updatedAt   DateTime @updatedAt
+}
